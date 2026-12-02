@@ -26,7 +26,7 @@
     "php": ">=8.5",
     "ext-curl": "*",
     "ext-json": "*",
-    "appwrite/appwrite": "^32.4.0"
+    "appwrite/appwrite": "^32.9.0"
   },
   "config": {
     "optimize-autoloader": true,
@@ -37,7 +37,8 @@
       "@php tests/smoke.php",
       "@php tests/code-guesses.php",
       "@php tests/list-total.php",
-      "@php tests/account-claim.php"
+      "@php tests/account-claim.php",
+      "@php tests/native-app-ids.php"
     ]
   },
   "support": {
