@@ -41,6 +41,7 @@ $expectedCalls = [
     'api.createRecovery',
     'api.createSessionFromToken',
     'api.claimAccountWithProviderEmail',
+    'api.reviewNativeAppIds',
     'api.createFunction',
     'api.createDeployment',
     'api.createExecution', // sync
@@ -82,6 +83,8 @@ $expectedRequests = [
     ['POST', '/v1/account/sessions/id-token'],
     ['GET', '/v1/users/registrant'],
     ['GET', '/v1/users/registrant/sessions'],
+    // Reviewing the native platforms against the origins Appwrite trusts.
+    ['GET', '/v1/project/platforms'],
     ['POST', '/v1/functions'],
     ['POST', '/v1/functions/playground-function/deployments'],
     ['POST', '/v1/functions/playground-function/executions'],
@@ -150,6 +153,20 @@ try {
         $failures[] = 'The playground read the claimed account as still unverified';
     }
 
+    /**
+     * The stub's project registers native apps but none of their app IDs as a
+     * web hostname, so the review should find nothing that keeps
+     * `https://<appId>` trusted. See `tests/native-app-ids.php` for
+     * appwrite/appwrite#16246 itself.
+     */
+    if (!\str_contains($output, '[0] => android: com.example.app')) {
+        $failures[] = 'The playground did not list the native app IDs';
+    }
+
+    if (!\preg_match('/\[appIdsTrustedAsWebHostnames\] => Array\s*\(\s*\)/', $output)) {
+        $failures[] = 'The playground reported an app ID trusted as a web hostname';
+    }
+
     $remaining = $expectedCalls;
 
     foreach (\explode("\n", $output) as $line) {
@@ -210,6 +227,16 @@ try {
     foreach ($stub->requests() as $request) {
         if ($request['path'] === '/v1/account/sessions/token' && $request['keyed'] !== true) {
             $failures[] = 'The session exchange did not carry the API key';
+        }
+    }
+
+    /**
+     * The PHP SDK sends no `Origin`, so the origin check and the platform list
+     * never apply to the playground.
+     */
+    foreach ($stub->requests() as $request) {
+        if (($request['origin'] ?? '') !== '') {
+            $failures[] = "{$request['method']} {$request['path']} sent an Origin: {$request['origin']}";
         }
     }
 
