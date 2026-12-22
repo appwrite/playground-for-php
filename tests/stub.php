@@ -57,8 +57,10 @@ final class Stub
 
     /**
      * `$env` asks for a variant of the stub: see `STUB_CLAIM_RACE`,
-     * `STUB_CLAIM_SESSION_RACE` and `STUB_OAUTH_CLAIM_PRE_15282` in
-     * `tests/stub-server.php` for the ones that are answered today.
+     * `STUB_CLAIM_SESSION_RACE`, `STUB_OAUTH_CLAIM_PRE_15282`,
+     * `STUB_ORIGIN_PRE_16246`, `STUB_APP_ID_AS_WEB_HOST` and
+     * `STUB_NO_PLATFORM_SCOPE` in `tests/stub-server.php` for the ones that are
+     * answered today.
      *
      * @param array<string, string> $env
      */
@@ -113,7 +115,7 @@ final class Stub
     /**
      * The requests the stub has served so far, oldest first.
      *
-     * @return list<array{method: string, path: string, project: string}>
+     * @return list<array{method: string, path: string, project: string, keyed: bool, origin: string, queries: array<string, mixed>}>
      */
     public function requests(): array
     {

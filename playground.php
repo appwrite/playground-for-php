@@ -14,6 +14,7 @@ use Appwrite\Query;
 use Appwrite\Role;
 use Appwrite\Services\Account;
 use Appwrite\Services\Functions;
+use Appwrite\Services\Project;
 use Appwrite\Services\Storage;
 use Appwrite\Services\TablesDB;
 use Appwrite\Services\Users;
@@ -35,6 +36,7 @@ $storage = new Storage($client);
 $functions = new Functions($client);
 $users = new Users($client);
 $account = new Account($client);
+$project = new Project($client);
 
 /**
  * Covered API methods
@@ -54,6 +56,7 @@ $account = new Account($client);
  * - createRecovery
  * - createSessionFromToken
  * - createIdTokenSession, and the account it claims
+ * - listPlatforms, and the native app IDs no longer trusted as web hostnames
  */
 
 /**
@@ -726,6 +729,73 @@ function claimAccountWithProviderEmail(): array
 }
 
 /**
+ * Review the project's native platforms against the origins Appwrite trusts.
+ *
+ * Appwrite used to trust each native platform's app ID as a web hostname as
+ * well. An Android app `com.acme.app` made `https://com.acme.app` an allowed
+ * origin for credentialed CORS and the origin (CSRF) check. Read as a DNS name
+ * that is a public domain anyone can register, so a page served from it could
+ * read a signed-in user's account, rows and files.
+ * [appwrite/appwrite#16246](https://github.com/appwrite/appwrite/pull/16246)
+ * trusts web platforms' hostnames only:
+ *
+ * - `https://<appId>` is now refused `403` typed `general_unknown_origin`,
+ *   with no CORS headers;
+ * - native SDKs keep working, because they send `appwrite-android://<appId>`,
+ *   `appwrite-ios://<bundleId>` and so on, which is accepted by scheme alone;
+ * - a webview or hybrid client that sends an http(s) origin needs a web
+ *   platform for the hostname it is really served from.
+ *
+ * The one way to keep the old hole open is to register an app ID as a web
+ * hostname yourself. `nativeAppIds()` in `global.inc.php` reports that, and
+ * this function does not add one: it reads the list and changes nothing.
+ *
+ * None of this affects the playground itself. The origin check is skipped for
+ * a request carrying an API key, and the PHP SDK sends no `Origin` header.
+ * `tests/native-app-ids.php` checks that. A key needs the `platforms.read`
+ * scope for the list; a key without it gets `401`, handled below.
+ *
+ * @see https://appwrite.io/docs/references/cloud/server-php/project#listPlatforms
+ * @throws Exception
+ */
+function reviewNativeAppIds(): array
+{
+    global $project;
+
+    try {
+        $review = nativeAppIds($project->listPlatforms()->platforms);
+
+        $response = [
+            // Trusted on the native SDK's own scheme, not as a web hostname.
+            'nativeAppIds' => \array_map(
+                static fn (array $native): string => "{$native['type']}: {$native['appId']}",
+                $review['appIds']
+            ),
+            // App IDs also registered as web hostnames, which keeps
+            // `https://<appId>` trusted. Keep one only if you own the domain.
+            'appIdsTrustedAsWebHostnames' => $review['alsoWebHostnames'],
+        ];
+    } catch (AppwriteException $e) {
+        if ($e->getCode() !== 401 && $e->getCode() !== 403) {
+            throw $e;
+        }
+
+        // The key is missing `platforms.read`. Report that the list could not
+        // be reviewed, so it does not look like a clean result.
+        $response = [
+            'platformsReviewed' => false,
+            'code' => $e->getCode(),
+            'message' => $e->getMessage(),
+        ];
+    }
+
+    return [
+        'call' => 'api.reviewNativeAppIds',
+        'response' => $response,
+    ];
+}
+
+/**
  * Create a function
  *
  * @see https://appwrite.io/docs/references/cloud/server-php/functions#create
@@ -891,6 +961,7 @@ $methods = [
     'createRecovery',
     'createSessionFromToken',
     'claimAccountWithProviderEmail',
+    'reviewNativeAppIds',
     'createFunction',
     'createDeployment',
     'createSyncExecution',

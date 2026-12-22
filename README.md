@@ -36,6 +36,7 @@ This playground doesn't include any PHP best practices but rather intended to sh
 * Request Password Recovery
 * Log a User In From a Token Secret
 * Claim an Account With a Proven Provider Email
+* Review Native App IDs Against Trusted Web Origins
 * Create Function, Deployment and Executions
 
 Collections and documents were renamed to tables and rows in Appwrite 1.8. The
@@ -129,6 +130,28 @@ For a caller that means:
 `claimAccountWithProviderEmail()` in `playground.php` signs in and reads back
 what the claim left of the account.
 
+### Native app IDs and web origins
+
+Appwrite used to trust each native platform's app ID (Android package, Apple
+bundle ID, Windows or Linux app ID) as a web hostname as well. An app ID such as
+`com.acme.app` is also a domain anyone can register, so a page served from
+`https://com.acme.app` passed the origin check and got credentialed CORS: it
+could read a signed-in user's account.
+[appwrite/appwrite#16246](https://github.com/appwrite/appwrite/pull/16246)
+trusts web platforms' hostnames only:
+
+* `https://<appId>` now gets `403 general_unknown_origin` and no CORS headers;
+* native SDKs are unaffected. They send `appwrite-android://<appId>`,
+  `appwrite-ios://<bundleId>` and so on, which is accepted by scheme alone;
+* a webview or hybrid client that sends an http(s) origin needs a web platform
+  for the hostname it is served from. Registering the app ID itself as a web
+  hostname brings the old behaviour back, so do that only for a domain you own.
+
+A PHP server is not affected: the SDK sends no `Origin`, and a request with an
+API key is not origin-checked. `reviewNativeAppIds()` in `playground.php` lists
+the project's platforms (the key needs `platforms.read`) and reports any app ID
+that is also registered as a web hostname. It changes nothing.
+
 ## Tests
 
 `composer test` runs the playground end to end against a stub Appwrite
@@ -140,12 +163,16 @@ user, and that the `429` reaches the caller in a shape it can act on
 (`tests/code-guesses.php`). It then lists a project holding more users than a
 `total` counts to, checking that the clamped total is read as a floor, that the
 rows past it are reachable with a cursor, and that `total: false` answers `0`
-without hiding the rows (`tests/list-total.php`). Finally it claims an
+without hiding the rows (`tests/list-total.php`). It then claims an
 unverified account with a proven provider email against a stub that lets a
 second claim and a concurrent sign-in commit mid-claim, checking that the claim
 takes away every other way into the account, that `emailVerification` comes back
 from the claim itself, and that a claim arriving behind another one revokes
-nothing (`tests/account-claim.php`). No Appwrite instance and no network access
+nothing (`tests/account-claim.php`). It also sends browser-style requests
+with an `Origin`, checking that `https://<appId>` is refused for every native
+kind while the native schemes and web hostnames are still accepted, and that the
+same requests were accepted before the fix (`tests/native-app-ids.php`). No
+Appwrite instance and no network access
 are needed.
 
 ## Contributing

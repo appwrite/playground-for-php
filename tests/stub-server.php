@@ -32,6 +32,20 @@
  * the claim is in flight, and `STUB_OAUTH_CLAIM_PRE_15282` replays the
  * unlocked claim the fix replaced, under which both races leave the registrant
  * a way in. See `tests/account-claim.php`.
+ *
+ * Every request also goes through the origin check Appwrite runs before a
+ * route sees it, against the project's platforms (kept in the same file). A
+ * request with an `Origin` and no API key must come from a web platform's
+ * hostname over a web scheme, or from a native SDK's own scheme
+ * (`appwrite-android://...`) when a platform of that kind is registered;
+ * anything else is refused `403 general_unknown_origin`. CORS headers go only
+ * to an allowed web origin. Since appwrite/appwrite#16246 a native platform's
+ * app ID is not a web hostname, so `https://com.example.app` is refused even
+ * though `com.example.app` is a registered Android app.
+ * `STUB_ORIGIN_PRE_16246` replays the old list that included the app IDs,
+ * `STUB_APP_ID_AS_WEB_HOST` adds a web platform named after the Android app
+ * ID, and `STUB_NO_PLATFORM_SCOPE` answers the platform routes `401` like a key
+ * without the platform scopes. See `tests/native-app-ids.php`.
  */
 
 declare(strict_types=1);
@@ -117,9 +131,58 @@ const RIVAL_SESSION = 'session-rival';
  */
 const MIDCLAIM_SESSION = 'session-registrant-midclaim';
 
+/**
+ * The platforms the stub's project starts with: two web origins and one app of
+ * each native kind. The fields are the ones `Project::listPlatforms()` returns.
+ * The Android app ID is a name anyone could register as a domain, which is
+ * the case appwrite/appwrite#16246 is about.
+ */
+const SEEDED_PLATFORMS = [
+    ['$id' => 'local-development', 'name' => 'Local development', 'type' => 'web', 'hostname' => 'localhost'],
+    ['$id' => 'web-app', 'name' => 'Web app', 'type' => 'web', 'hostname' => 'app.example.com'],
+    ['$id' => 'android-app', 'name' => 'Android app', 'type' => 'android', 'applicationId' => 'com.example.app', 'fingerprints' => []],
+    ['$id' => 'apple-app', 'name' => 'Apple app', 'type' => 'apple', 'bundleIdentifier' => 'com.example.ios'],
+    ['$id' => 'windows-app', 'name' => 'Windows app', 'type' => 'windows', 'packageIdentifierName' => 'com.example.windows'],
+    ['$id' => 'linux-app', 'name' => 'Linux app', 'type' => 'linux', 'packageName' => 'com.example.linux'],
+];
+
+/**
+ * Added under `STUB_APP_ID_AS_WEB_HOST`: a web platform someone registered
+ * with the Android app ID as its hostname. The server trusts it, as it trusts
+ * any web hostname, so it keeps `https://com.example.app` allowed.
+ */
+const APP_ID_WEB_PLATFORM = ['$id' => 'app-id-as-web', 'name' => 'Webview', 'type' => 'web', 'hostname' => 'com.example.app'];
+
+/**
+ * Where each native platform keeps its app ID, and the schemes its SDKs send
+ * (`Platform::getSchemes()`).
+ */
+const NATIVE_PLATFORMS = [
+    'android' => ['applicationId', ['appwrite-android']],
+    'apple' => ['bundleIdentifier', ['appwrite-ios', 'appwrite-macos', 'appwrite-watchos', 'appwrite-tvos']],
+    'windows' => ['packageIdentifierName', ['appwrite-windows']],
+    'linux' => ['packageName', ['appwrite-linux']],
+];
+
+/**
+ * Schemes whose origin is checked by host against the trusted hostnames
+ * (`Origin::isValid()`).
+ */
+const WEB_SCHEMES = [
+    'http', 'https', 'chrome-extension', 'moz-extension', 'safari-web-extension',
+    'ms-browser-extension', 'tauri', 'capacitor',
+];
+
 $method = $_SERVER['REQUEST_METHOD'];
 $path = \parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/';
 $project = $_SERVER['HTTP_X_APPWRITE_PROJECT'] ?? '';
+$keyed = ($_SERVER['HTTP_X_APPWRITE_KEY'] ?? '') !== '';
+
+/**
+ * A browser sends the page's origin. The PHP SDK sends none, so the platform
+ * list does not affect it.
+ */
+$origin = (string) ($_SERVER['HTTP_ORIGIN'] ?? '');
 
 $log = \getenv('STUB_LOG');
 if (\is_string($log) && $log !== '') {
@@ -131,7 +194,8 @@ if (\is_string($log) && $log !== '') {
             'project' => $project,
             // Whether the caller held an API key, which used to exempt it from
             // the limits on the routes below.
-            'keyed' => ($_SERVER['HTTP_X_APPWRITE_KEY'] ?? '') !== '',
+            'keyed' => $keyed,
+            'origin' => $origin,
             // How the caller asked for its page, so a test can tell a cursor
             // walk from offset paging.
             'queries' => queries(),
@@ -284,6 +348,188 @@ function confirmSecret(string $project, string $path, array $success, bool $coun
         'type' => 'user_invalid_token',
         'code' => 401,
     ]);
+}
+
+/**
+ * The project's platforms, seeded on first read.
+ *
+ * @param null|callable(list<array<string, mixed>>): list<array<string, mixed>> $change
+ * @return list<array<string, mixed>> the platforms after the change
+ */
+function platforms(?callable $change = null): array
+{
+    return state(static function (array $stored) use ($change): array {
+        if (!isset($stored['platforms'])) {
+            $stored['platforms'] = SEEDED_PLATFORMS;
+
+            if (\getenv('STUB_APP_ID_AS_WEB_HOST') === '1') {
+                $stored['platforms'][] = APP_ID_WEB_PLATFORM;
+            }
+        }
+
+        if ($change !== null) {
+            $stored['platforms'] = $change($stored['platforms']);
+        }
+
+        return $stored;
+    })['platforms'];
+}
+
+/**
+ * The hostnames the platforms trust (`Platform::getHostnames()`): web
+ * platforms' hostnames only since appwrite/appwrite#16246. Under
+ * `STUB_ORIGIN_PRE_16246` every native app ID is added too, as it was before.
+ *
+ * @return list<string>
+ */
+function trustedHostnames(): array
+{
+    $hostnames = [];
+
+    foreach (platforms() as $platform) {
+        $type = (string) ($platform['type'] ?? '');
+
+        if ($type === 'web') {
+            $hostnames[] = \strtolower((string) ($platform['hostname'] ?? ''));
+        } elseif (isset(NATIVE_PLATFORMS[$type]) && \getenv('STUB_ORIGIN_PRE_16246') === '1') {
+            $hostnames[] = \strtolower((string) ($platform[NATIVE_PLATFORMS[$type][0]] ?? ''));
+        }
+    }
+
+    return \array_values(\array_unique(\array_filter($hostnames)));
+}
+
+/**
+ * The non-web schemes the platforms trust (`Platform::getSchemes()`): a native
+ * SDK's scheme, accepted without looking at the host, once the project has a
+ * platform of that kind.
+ *
+ * @return list<string>
+ */
+function trustedSchemes(): array
+{
+    $schemes = [];
+
+    foreach (platforms() as $platform) {
+        $schemes = [...$schemes, ...(NATIVE_PLATFORMS[(string) ($platform['type'] ?? '')][1] ?? [])];
+    }
+
+    return \array_values(\array_unique($schemes));
+}
+
+/**
+ * Is `$origin` a web origin the project trusts? This is the check that decides
+ * CORS as well as the origin check.
+ */
+function webOriginTrusted(string $origin): bool
+{
+    $scheme = \strtolower((string) (\parse_url($origin, PHP_URL_SCHEME) ?? ''));
+    $host = \strtolower((string) (\parse_url($origin, PHP_URL_HOST) ?? ''));
+
+    return \in_array($scheme, WEB_SCHEMES, true)
+        && $host !== ''
+        && \in_array($host, trustedHostnames(), true);
+}
+
+/**
+ * `Origin::isValid()`: a web scheme is checked by host, any other scheme by
+ * whether the project trusts that scheme.
+ */
+function originAllowed(string $origin): bool
+{
+    $scheme = \strtolower((string) (\parse_url($origin, PHP_URL_SCHEME) ?? ''));
+
+    if (\in_array($scheme, WEB_SCHEMES, true)) {
+        return webOriginTrusted($origin);
+    }
+
+    return $scheme !== '' && \in_array($scheme, trustedSchemes(), true);
+}
+
+/**
+ * Credentialed CORS goes only to a trusted web origin. Before
+ * appwrite/appwrite#16246 that included `https://<native app ID>`, which let a
+ * page on that domain read what a signed-in user can read.
+ */
+if ($origin !== '' && webOriginTrusted($origin)) {
+    \header('Access-Control-Allow-Origin: ' . $origin);
+    \header('Access-Control-Allow-Credentials: true');
+}
+
+/**
+ * The origin check from Appwrite's init (`app/controllers/general.php`). It
+ * applies to every method and is skipped when there is no `Origin` (every
+ * server SDK) or when the request carries an API key.
+ */
+if ($origin !== '' && !$keyed && !originAllowed($origin)) {
+    respond(403, [
+        'message' => "Invalid Origin. Register your new client ({$origin}) as a new Web platform on your project console dashboard",
+        'type' => 'general_unknown_origin',
+        'code' => 403,
+    ]);
+}
+
+/**
+ * The project service's platform routes. They answer `401` under
+ * `STUB_NO_PLATFORM_SCOPE`, like a key without `platforms.read` or
+ * `platforms.write`.
+ */
+if (\str_starts_with($path, '/v1/project/platforms')) {
+    if (\getenv('STUB_NO_PLATFORM_SCOPE') === '1') {
+        respond(401, [
+            'message' => 'app.' . $project . '@service.local (role: applications) missing scope (platforms.read)',
+            'type' => 'general_unauthorized_scope',
+            'code' => 401,
+        ]);
+    }
+
+    if ($method === 'GET' && $path === '/v1/project/platforms') {
+        $registered = platforms();
+
+        respond(200, ['total' => \count($registered), 'platforms' => $registered]);
+    }
+
+    if ($method === 'POST' && $path === '/v1/project/platforms/android') {
+        $body = body();
+        $platform = [
+            '$id' => (string) ($body['platformId'] ?? 'playground-platform'),
+            '$createdAt' => STUB_TIMESTAMP,
+            '$updatedAt' => STUB_TIMESTAMP,
+            'name' => (string) ($body['name'] ?? ''),
+            'type' => 'android',
+            'applicationId' => (string) ($body['applicationId'] ?? ''),
+            'fingerprints' => (array) ($body['fingerprints'] ?? []),
+        ];
+
+        platforms(static fn (array $registered): array => [...$registered, $platform]);
+
+        respond(201, $platform);
+    }
+
+    if ($method === 'DELETE' && matchesPattern('/v1/project/platforms/*', $path)) {
+        $platformId = \substr($path, \strlen('/v1/project/platforms/'));
+        $found = false;
+
+        platforms(static function (array $registered) use ($platformId, &$found): array {
+            $kept = \array_values(\array_filter(
+                $registered,
+                static fn (array $platform): bool => ($platform['$id'] ?? '') !== $platformId
+            ));
+            $found = \count($kept) !== \count($registered);
+
+            return $kept;
+        });
+
+        if (!$found) {
+            respond(404, [
+                'message' => 'Platform with the requested ID could not be found.',
+                'type' => 'platform_not_found',
+                'code' => 404,
+            ]);
+        }
+
+        respond(204, null);
+    }
 }
 
 if ($method === 'POST' && $path === '/v1/account/sessions/token') {
