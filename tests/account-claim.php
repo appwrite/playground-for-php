@@ -71,11 +71,13 @@ const REGISTRANT_EMAIL = 'claimed@example.com';
 const REGISTRANT_PASSWORD = 'registrant-password';
 
 /**
- * Must match `REGISTRANT_SESSIONS` and `REGISTRANT_TOKEN` in the stub: the ways
+ * Must match `REGISTRANT_SESSIONS`, `REGISTRANT_TOKEN` and `REGISTRANT_TOKEN_ID`
+ * in the stub: the ways
  * into that account which the claim revokes.
  */
 const REGISTRANT_SESSIONS = ['session-registrant-web', 'session-registrant-cli'];
 const REGISTRANT_TOKEN = 'playground-secret';
+const REGISTRANT_TOKEN_ID = 'token-registrant';
 
 /**
  * Must match `VERIFIED_*` in the stub: an account under an address that is
@@ -221,7 +223,7 @@ try {
     check(
         'its outstanding token exchanges for a session',
         refusedWith(static fn (): Session => $account->createSession(
-            userId: REGISTRANT_ID,
+            tokenId: REGISTRANT_TOKEN_ID,
             secret: REGISTRANT_TOKEN
         )) === 0
     );
@@ -256,7 +258,7 @@ try {
     check(
         'the token it had outstanding no longer exchanges',
         refusedWith(static fn (): Session => $account->createSession(
-            userId: REGISTRANT_ID,
+            tokenId: REGISTRANT_TOKEN_ID,
             secret: REGISTRANT_TOKEN
         )) === 401
     );

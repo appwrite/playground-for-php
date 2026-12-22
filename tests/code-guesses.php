@@ -5,7 +5,8 @@
  * that confirm a short secret.
  *
  * Those routes — the recovery OTP confirmation and the three session exchanges —
- * keep a handful of attempts per user, and that count is the only thing bounding
+ * keep a handful of attempts per token (per user before SDK 33.0, which redeems a
+ * secret by its token's own `$id`), and that count is the only thing bounding
  * a guess: a six digit code is 10^6 tries and a wrong one costs the caller
  * nothing. The limits used to be waived for a caller holding an API key, so an
  * SSR backend's key could walk the whole space for a chosen user. They now count
@@ -13,15 +14,15 @@
  *
  * What a client has to hold up: send the project and the key on every attempt so
  * the server can find the right counter, and read the two answers apart —
- * `401` for a wrong secret, `429` once the user's attempts are spent. These
+ * `401` for a wrong secret, `429` once the token's attempts are spent. These
  * tests pin that down against `tests/stub-server.php`, which counts wrong
- * guesses per project, route and user without looking at the key:
+ * guesses per project, route and token without looking at the key:
  *
  * - the correct secret is still exchanged for a session with a key;
  * - a wrong secret is a typed `401` the SDK raises as an AppwriteException;
  * - the attempts run out for a key holder too, and the answer turns into `429`
  *   typed `general_rate_limit_exceeded`;
- * - the count is per user, so spending one user's attempts leaves another's;
+ * - the count is per token, so spending one token's attempts leaves another's;
  * - the recovery OTP confirmation behaves the same way, and once its share is
  *   spent it refuses even the correct secret.
  *
@@ -97,10 +98,10 @@ function keyedAccount(Stub $stub): Account
  *
  * @return array{0: int, 1: string} [code, error type]
  */
-function exchangeToken(Account $account, string $userId, string $secret): array
+function exchangeToken(Account $account, string $tokenId, string $secret): array
 {
     try {
-        $account->createSession(userId: $userId, secret: $secret);
+        $account->createSession(tokenId: $tokenId, secret: $secret);
 
         return [201, ''];
     } catch (AppwriteException $e) {
@@ -113,10 +114,10 @@ function exchangeToken(Account $account, string $userId, string $secret): array
  *
  * @return array{0: int, 1: string} [code, error type]
  */
-function confirmRecoveryOTP(Account $account, string $userId, string $secret): array
+function confirmRecoveryOTP(Account $account, string $tokenId, string $secret): array
 {
     try {
-        $account->updateRecoveryOTP(userId: $userId, secret: $secret, password: 'new-password');
+        $account->updateRecoveryOTP(tokenId: $tokenId, secret: $secret, password: 'new-password');
 
         return [201, ''];
     } catch (AppwriteException $e) {
@@ -131,7 +132,7 @@ try {
 
     echo "A key may still exchange a secret it was given\n";
 
-    [$code, $type] = exchangeToken($account, 'victim', VALID_SECRET);
+    [$code, $type] = exchangeToken($account, 'victim-token', VALID_SECRET);
     check("the correct secret is exchanged for a session (got {$code} {$type})", $code === 201);
 
     $requests = $stub->requests();
@@ -141,6 +142,10 @@ try {
         $last !== false && $last['method'] === 'POST' && $last['path'] === '/v1/account/sessions/token'
     );
     check('the exchange carried the API key', ($last['keyed'] ?? false) === true);
+    check(
+        "the exchange named the token, not its user (sent '" . \implode(', ', $last['fields'] ?? []) . "')",
+        \in_array('tokenId', $last['fields'] ?? [], true) && !\in_array('userId', $last['fields'] ?? [], true)
+    );
     check(
         "the exchange named the project (got '" . ($last['project'] ?? '') . "')",
         ($last['project'] ?? '') === 'playground'
@@ -155,7 +160,7 @@ try {
     $types = [];
 
     for ($attempt = 1; $attempt <= GUESS_LIMIT; $attempt++) {
-        [$codes[], $types[]] = exchangeToken($account, 'victim', WRONG_SECRET);
+        [$codes[], $types[]] = exchangeToken($account, 'victim-token', WRONG_SECRET);
     }
 
     check(
@@ -167,21 +172,21 @@ try {
         $types === \array_fill(0, GUESS_LIMIT, 'user_invalid_token')
     );
 
-    [$code, $type] = exchangeToken($account, 'victim', WRONG_SECRET);
+    [$code, $type] = exchangeToken($account, 'victim-token', WRONG_SECRET);
     check("the next guess is throttled with 429 (got {$code})", $code === 429);
     check("the throttle is typed general_rate_limit_exceeded (got '{$type}')", $type === 'general_rate_limit_exceeded');
 
-    echo "Spending one user's attempts leaves another user's\n";
+    echo "Spending one token's attempts leaves another token's\n";
 
-    [$code, $type] = exchangeToken($account, 'bystander', WRONG_SECRET);
-    check("another user is still answered 401, not 429 (got {$code} {$type})", $code === 401);
+    [$code, $type] = exchangeToken($account, 'bystander-token', WRONG_SECRET);
+    check("another token is still answered 401, not 429 (got {$code} {$type})", $code === 401);
 
     echo "The recovery OTP confirmation counts the same way\n";
 
     $codes = [];
 
     for ($attempt = 1; $attempt <= GUESS_LIMIT; $attempt++) {
-        [$codes[]] = confirmRecoveryOTP($account, 'victim', WRONG_SECRET);
+        [$codes[]] = confirmRecoveryOTP($account, 'victim-token', WRONG_SECRET);
     }
 
     check(
@@ -189,11 +194,11 @@ try {
         $codes === \array_fill(0, GUESS_LIMIT, 401)
     );
 
-    [$code, $type] = confirmRecoveryOTP($account, 'victim', WRONG_SECRET);
+    [$code, $type] = confirmRecoveryOTP($account, 'victim-token', WRONG_SECRET);
     check("the next guess is throttled with 429 (got {$code})", $code === 429);
     check("the throttle is typed general_rate_limit_exceeded (got '{$type}')", $type === 'general_rate_limit_exceeded');
 
-    [$code, $type] = confirmRecoveryOTP($account, 'victim', VALID_SECRET);
+    [$code, $type] = confirmRecoveryOTP($account, 'victim-token', VALID_SECRET);
     check(
         "a spent limit refuses the correct secret too (got {$code} {$type})",
         $code === 429
