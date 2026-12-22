@@ -16,9 +16,10 @@
  * to page past to learn the real number. See `tests/list-total.php`.
  *
  * The routes that confirm a secret are the ones with state behind them. They
- * count wrong guesses per project, route and user in the file named by
- * `STUB_STATE`, the way the server keys those abuse limits, and answer `429`
- * once a user's share of attempts is spent. The count is kept for every caller,
+ * count wrong guesses per project, route and token (`tokenId`, SDK 33.0+; per
+ * user for the legacy `userId` body) in the file named by `STUB_STATE`, the way
+ * the server keys those abuse limits, and answer `429` once a token's share of
+ * attempts is spent. The count is kept for every caller,
  * an API key holder included, which is what appwrite/appwrite#15470 fixed. See
  * `tests/code-guesses.php`.
  *
@@ -94,6 +95,7 @@ const REGISTRANT_PASSWORD = 'registrant-password';
  */
 const REGISTRANT_SESSIONS = ['session-registrant-web', 'session-registrant-cli'];
 const REGISTRANT_TOKEN = VALID_SECRET;
+const REGISTRANT_TOKEN_ID = 'token-registrant';
 
 /**
  * An account under an address that is already proven. A provider proving it
@@ -135,6 +137,9 @@ if (\is_string($log) && $log !== '') {
             // How the caller asked for its page, so a test can tell a cursor
             // walk from offset paging.
             'queries' => queries(),
+            // Which body fields the caller sent (names only, never values), so
+            // a test can tell a `tokenId` exchange from a legacy `userId` one.
+            'fields' => \array_keys(body()),
         ]) . "\n",
         FILE_APPEND | LOCK_EX
     );
@@ -233,10 +238,10 @@ function spend(string $counter): void
 }
 
 /**
- * A route that confirms a secret the caller sends for a user it names.
+ * A route that confirms a secret the caller sends for a token it names.
  *
  * The limit is checked before the secret, the way the server's abuse hook runs
- * ahead of the route: once a user's share is spent the route answers `429` even
+ * ahead of the route: once a token's share is spent the route answers `429` even
  * to the correct secret. Within the share, the correct secret is answered with
  * `$success` and a wrong one with `401`.
  *
@@ -250,14 +255,24 @@ function spend(string $counter): void
  * revoked by the claim further down stops working, and it is answered the same
  * `401` an expired or mistyped one gets.
  *
+ * Since SDK 33.0 a secret is redeemed by the token's own `$id` (`tokenId`), and
+ * the server keys its counters on that id rather than on the user — token
+ * creation used to hand back the account's id, which told a caller whether an
+ * address was registered. The server still accepts the old `userId` body, so the
+ * stub does too and counts that per user, as it always did.
+ *
  * @param array<string, mixed> $success
  */
 function confirmSecret(string $project, string $path, array $success, bool $countEveryAttempt): never
 {
     $body = body();
+    $tokenId = (string) ($body['tokenId'] ?? '');
     $userId = (string) ($body['userId'] ?? '');
     $secret = (string) ($body['secret'] ?? '');
-    $counter = $project . "\0" . $path . "\0" . $userId;
+    $counter = $project . "\0" . $path . "\0" . ($tokenId !== '' ? "token:{$tokenId}" : "user:{$userId}");
+    $held = $tokenId !== ''
+        ? tokenStillHeld($tokenId, $secret)
+        : secretStillHeld($userId, $secret);
 
     if (spent($counter) >= GUESS_LIMIT) {
         respond(429, [
@@ -271,7 +286,7 @@ function confirmSecret(string $project, string $path, array $success, bool $coun
         spend($counter);
     }
 
-    if ($secret === VALID_SECRET && secretStillHeld($userId, $secret)) {
+    if ($secret === VALID_SECRET && $held) {
         respond(201, $success);
     }
 
@@ -444,7 +459,7 @@ function project(): array
                 VERIFIED_SESSION => ['$id' => VERIFIED_SESSION, 'userId' => VERIFIED_ID, 'provider' => 'email'],
             ];
             $stored['tokens'] = [
-                REGISTRANT_TOKEN => ['$id' => 'token-registrant', 'userId' => REGISTRANT_ID, 'secret' => REGISTRANT_TOKEN],
+                REGISTRANT_TOKEN => ['$id' => REGISTRANT_TOKEN_ID, 'userId' => REGISTRANT_ID, 'secret' => REGISTRANT_TOKEN],
             ];
         }
 
@@ -500,6 +515,28 @@ function secretStillHeld(string $userId, string $secret): bool
 
     foreach ($project['tokens'] as $token) {
         if ($token['userId'] === $userId && $token['secret'] === $secret) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * `secretStillHeld()` for a secret redeemed by its token's `$id`.
+ *
+ * Only the fixture's tokens are tracked, by id; any other id carries the stub's
+ * one valid secret and nothing takes it away. A tracked id the claim revoked is
+ * gone from the project, so it is a wrong secret from then on.
+ */
+function tokenStillHeld(string $tokenId, string $secret): bool
+{
+    if (!\in_array($tokenId, [REGISTRANT_TOKEN_ID], true)) {
+        return true;
+    }
+
+    foreach (project()['tokens'] as $token) {
+        if ($token['$id'] === $tokenId && $token['secret'] === $secret) {
             return true;
         }
     }

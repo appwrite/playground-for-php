@@ -82,13 +82,20 @@ routes that confirm a secret — `updateRecovery()`, `updateRecoveryOTP()`,
 key is trusted with throughput, not with the inbox or handset the secret was
 sent to.
 
+Since SDK 33.0, `createSession()` and `updateRecoveryOTP()` name the token by its
+own `$id` (`tokenId:`) instead of the user it belongs to — token creation used to
+answer with the account's id, which revealed whether an email or phone was
+registered — and the server keys those two limits on that token id. Pass
+`$token->id`, not `$token->userId`; magic URL and OAuth2 redirects carry a
+`tokenId` query parameter for the same purpose.
+
 So a server relaying logins or recoveries for its users has to treat the
-confirmation as something it gets a handful of tries at per user:
+confirmation as something it gets a handful of tries at per token:
 
 * `401` means the secret is wrong or has expired — ask the user for a new one.
-* `429` means that user's attempts are spent — wait, do not guess again.
+* `429` means that token's attempts are spent — wait, do not guess again.
   Once a limit is spent the route refuses the correct secret too, so retrying a
-  mistyped code locks the user out of signing in for the rest of the window.
+  mistyped code burns the token for the rest of the window.
 
 `createSessionFromToken()` in `playground.php` shows the shape of that handling.
 

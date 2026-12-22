@@ -541,18 +541,23 @@ function createRecovery(): array
  * Log a user in from a token secret, the way a server relays a login.
  *
  * `users->createToken()` mints a short secret for a user with the API key, and
- * `account->createSession()` exchanges it for a session. The exchange route is
+ * `account->createSession()` exchanges it for a session. Since SDK 33.0 the
+ * exchange names the token by its own `$id` (`tokenId`) rather than by the user
+ * it belongs to: token creation used to answer with the account's id, which told
+ * a caller whether an email or phone was registered. The exchange route is
  * where a wrong secret is answered, and since
  * [appwrite/appwrite#15470](https://github.com/appwrite/appwrite/pull/15470) a
- * wrong guess counts against the per-user abuse limit for *every* caller — an
- * API key included. A key is trusted with throughput, not with the inbox or
- * handset the secret was sent to, and a six digit code is only 10^6 guesses, so
- * the limit is the only thing standing between a key and any account.
+ * wrong guess counts against the route's abuse limit — now kept per token — for
+ * *every* caller, an API key included. A key is trusted with throughput, not
+ * with the inbox or handset the secret was sent to, and a six digit code is only
+ * 10^6 guesses, so the limit is the only thing standing between a key and any
+ * account.
  *
  * What that means for code like this one: handle `401` (wrong or expired
- * secret) and `429` (the user's share of attempts is spent) instead of retrying
- * the exchange. Retrying a secret the user mistyped now spends the attempts of
- * the user it names, so a retry loop locks that user out of signing in.
+ * secret) and `429` (the token's share of attempts is spent) instead of retrying
+ * the exchange. Retrying a secret the user mistyped spends the attempts of the
+ * token it names, so a retry loop burns that token and the user has to be sent
+ * a new one.
  *
  * The same applies to every route that confirms a secret with the caller's
  * copy: `updateRecoveryOTP()`, `updatePhoneSession()`,
@@ -578,7 +583,7 @@ function createSessionFromToken(): array
 
     try {
         $response = $account->createSession(
-            userId: $token->userId,
+            tokenId: $token->id,
             secret: $token->secret
         );
     } catch (AppwriteException $e) {
