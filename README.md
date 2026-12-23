@@ -36,6 +36,7 @@ This playground doesn't include any PHP best practices but rather intended to sh
 * Request Password Recovery
 * Log a User In From a Token Secret
 * Claim an Account With a Proven Provider Email
+* Switch a Domain to Appwrite's Nameservers and Verify It
 * Create Function, Deployment and Executions
 
 Collections and documents were renamed to tables and rows in Appwrite 1.8. The
@@ -129,6 +130,34 @@ For a caller that means:
 `claimAccountWithProviderEmail()` in `playground.php` signs in and reads back
 what the claim left of the account.
 
+### Switching a domain's nameservers
+
+`domains->updateNameservers()` hands the registrar a nameserver set (Appwrite's
+when you name none) and `domains->verifyNameservers()` looks up the live NS
+records, answering `nameservers: Appwrite` only when they are exactly Appwrite's
+set. Until
+[appwrite/appwrite#17545](https://github.com/appwrite/appwrite/pull/17545)
+(HS-1475550) the OpenSRS registrar sent that update as `add_remove` with only
+`add_ns`, which *adds* to the registry's set: a domain transferred in kept its
+previous registrar's nameservers beside Appwrite's, so verification never
+passed even though the update had answered `Appwrite`. The registrar is now told
+to `assign`, which replaces the set.
+
+For a caller that means:
+
+* the update's `nameservers` says what was *requested*; the verification's says
+  what is *live*. The second can lag while the change propagates, so poll it
+  rather than failing on the first empty answer;
+* a domain left stuck by the old behaviour only needs the update sent again — it
+  now replaces the leftover nameservers instead of adding to them;
+* naming your own nameservers replaces Appwrite's just as completely;
+* a domain registered elsewhere is refused with `400 general_bad_request`: its
+  nameservers are changed at its own registrar.
+
+Domains belong to an organization, so the API key needs `domains.write`.
+`switchDomainToAppwriteNameservers()` in `playground.php` sends the switch and
+verifies it; set `DOMAIN_ID` there to one of your domains.
+
 ## Tests
 
 `composer test` runs the playground end to end against a stub Appwrite
@@ -145,7 +174,10 @@ unverified account with a proven provider email against a stub that lets a
 second claim and a concurrent sign-in commit mid-claim, checking that the claim
 takes away every other way into the account, that `emailVerification` comes back
 from the claim itself, and that a claim arriving behind another one revokes
-nothing (`tests/account-claim.php`). No Appwrite instance and no network access
+nothing (`tests/account-claim.php`). Last, it switches a transferred domain to
+Appwrite's nameservers, checking that verification then finds only Appwrite's
+set live — and, against a stub replaying the old `add_remove` update, that it
+does not (`tests/domain-nameservers.php`). No Appwrite instance and no network access
 are needed.
 
 ## Contributing

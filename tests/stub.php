@@ -57,8 +57,9 @@ final class Stub
 
     /**
      * `$env` asks for a variant of the stub: see `STUB_CLAIM_RACE`,
-     * `STUB_CLAIM_SESSION_RACE` and `STUB_OAUTH_CLAIM_PRE_15282` in
-     * `tests/stub-server.php` for the ones that are answered today.
+     * `STUB_CLAIM_SESSION_RACE`, `STUB_OAUTH_CLAIM_PRE_15282` and
+     * `STUB_NAMESERVERS_PRE_HS1475550` in `tests/stub-server.php` for the ones
+     * that are answered today.
      *
      * @param array<string, string> $env
      */

@@ -32,6 +32,15 @@
  * the claim is in flight, and `STUB_OAUTH_CLAIM_PRE_15282` replays the
  * unlocked claim the fix replaced, under which both races leave the registrant
  * a way in. See `tests/account-claim.php`.
+ *
+ * The domain routes keep, per domain, the nameserver set the registry holds
+ * for it, and answer an update the way the OpenSRS registrar does since
+ * HS-1475550: the set the caller asks for *replaces* the one before it, so
+ * verification — which compares the live NS records to Appwrite's exact set —
+ * can find the domain on Appwrite. `STUB_NAMESERVERS_PRE_HS1475550` replays
+ * the `add_remove` update the fix replaced, which added the new nameservers
+ * beside the previous registrar's and so left verification failing for good.
+ * See `tests/domain-nameservers.php`.
  */
 
 declare(strict_types=1);
@@ -116,6 +125,31 @@ const RIVAL_SESSION = 'session-rival';
  * `STUB_CLAIM_SESSION_RACE`.
  */
 const MIDCLAIM_SESSION = 'session-registrant-midclaim';
+
+/**
+ * A domain registered through Appwrite, transferred in from another registrar
+ * whose nameservers the registry still lists for it. Switching it to
+ * Appwrite's nameservers is what the OpenSRS update fixed in
+ * appwrite/appwrite#17545 (HS-1475550) used to get wrong.
+ */
+const DOMAIN_ID = 'playground-domain';
+const DOMAIN_NAME = 'playground.example';
+const DOMAIN_TEAM_ID = 'playground-team';
+const PREVIOUS_REGISTRAR_NAMESERVERS = ['ns1.previous-registrar.example', 'ns2.previous-registrar.example'];
+
+/**
+ * A domain registered somewhere else and only pointed at Appwrite: there is
+ * no registrar of ours to change its nameservers through.
+ */
+const EXTERNAL_DOMAIN_ID = 'external-domain';
+const EXTERNAL_DOMAIN_NAME = 'external.example';
+
+/**
+ * The server's `_APP_DOMAINS_NAMESERVERS`: what a nameserver update sends when
+ * the caller names none, and the exact set verification compares the live NS
+ * records against.
+ */
+const APPWRITE_NAMESERVERS = ['ns1.appwrite.zone', 'ns2.appwrite.zone'];
 
 $method = $_SERVER['REQUEST_METHOD'];
 $path = \parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/';
@@ -937,6 +971,179 @@ if ($method === 'GET' && matchesPattern('/v1/users/*', $path)) {
     respond(200, accountDocument($account));
 }
 
+
+/**
+ * Does the stub update nameservers the way the OpenSRS registrar did before
+ * HS-1475550 — `op_type=add_remove` with only `add_ns`, which adds the new set
+ * beside whatever the registry already lists instead of replacing it?
+ */
+function preHs1475550(): bool
+{
+    return \in_array(\getenv('STUB_NAMESERVERS_PRE_HS1475550'), ['1', 'true'], true);
+}
+
+/**
+ * Hostnames the way the server compares them: trimmed, lower-cased, without
+ * the trailing dot, each once, sorted.
+ *
+ * @param array<mixed> $nameservers
+ * @return list<string>
+ */
+function normalizedNameservers(array $nameservers): array
+{
+    $normalized = \array_values(\array_unique(\array_map(
+        static fn (mixed $nameserver): string => \strtolower(\rtrim(\trim((string) $nameserver), '.')),
+        $nameservers
+    )));
+    \sort($normalized);
+
+    return $normalized;
+}
+
+/**
+ * The stored domains, seeded on first use. `registry` is the nameserver set
+ * the registry holds for the domain — which, once propagated, is what an NS
+ * lookup answers. It never reaches a caller directly: the `Domain` model only
+ * says whether the domain is on Appwrite's nameservers (`nameservers`).
+ *
+ * @return array<string, array<string, mixed>>
+ */
+function domains(?callable $change = null): array
+{
+    $stored = state(static function (array $stored) use ($change): array {
+        if (!isset($stored['domains'])) {
+            $stored['domains'] = [
+                DOMAIN_ID => [
+                    '$id' => DOMAIN_ID,
+                    'domain' => DOMAIN_NAME,
+                    'registrar' => 'appwrite',
+                    'nameservers' => '',
+                    'teamId' => DOMAIN_TEAM_ID,
+                    'registry' => PREVIOUS_REGISTRAR_NAMESERVERS,
+                ],
+                EXTERNAL_DOMAIN_ID => [
+                    '$id' => EXTERNAL_DOMAIN_ID,
+                    'domain' => EXTERNAL_DOMAIN_NAME,
+                    'registrar' => 'third_party',
+                    'nameservers' => '',
+                    'teamId' => DOMAIN_TEAM_ID,
+                    'registry' => PREVIOUS_REGISTRAR_NAMESERVERS,
+                ],
+            ];
+        }
+
+        if ($change !== null) {
+            $stored['domains'] = $change((array) $stored['domains']);
+        }
+
+        return $stored;
+    });
+
+    return (array) ($stored['domains'] ?? []);
+}
+
+/**
+ * A stored domain as the `Domain` response model, without the registry set.
+ *
+ * @param array<string, mixed> $domain
+ * @return array<string, mixed>
+ */
+function domainDocument(array $domain): array
+{
+    return [
+        '$id' => $domain['$id'],
+        '$createdAt' => STUB_TIMESTAMP,
+        '$updatedAt' => STUB_TIMESTAMP,
+        'domain' => $domain['domain'],
+        'registrar' => $domain['registrar'],
+        // The server stores `Appwrite` or nothing here.
+        'nameservers' => $domain['nameservers'],
+        'expire' => '2027-01-01T00:00:00.000+00:00',
+        'renewal' => '2026-12-01T00:00:00.000+00:00',
+        'autoRenewal' => true,
+        'renewalPrice' => 1200,
+        'teamId' => $domain['teamId'],
+        'dnsRecords' => [],
+    ];
+}
+
+/**
+ * The domain a `/v1/domains/{domainId}...` path names, or a `404`.
+ *
+ * @return array<string, mixed>
+ */
+function requestedDomain(string $path): array
+{
+    $domain = domains()[\explode('/', $path)[3]] ?? null;
+
+    if ($domain === null) {
+        respond(404, [
+            'message' => 'Domain with the requested ID could not be found.',
+            'type' => 'domain_not_found',
+            'code' => 404,
+        ]);
+    }
+
+    return $domain;
+}
+
+if ($method === 'GET' && matchesPattern('/v1/domains/*', $path)) {
+    respond(200, domainDocument(requestedDomain($path)));
+}
+
+/**
+ * `Domains::updateNameservers()`: hand the registrar a nameserver set, and
+ * record whether it is Appwrite's. Since HS-1475550 the registrar is told to
+ * `assign` it — the registry's set becomes exactly the one sent.
+ */
+if ($method === 'PATCH' && matchesPattern('/v1/domains/*/nameservers', $path)) {
+    $domain = requestedDomain($path);
+
+    if ($domain['registrar'] !== 'appwrite') {
+        respond(400, [
+            'message' => 'Nameservers can only be updated for domains managed by Appwrite.',
+            'type' => 'general_bad_request',
+            'code' => 400,
+        ]);
+    }
+
+    $requested = (array) (body()['nameservers'] ?? []);
+    $target = $requested === [] ? APPWRITE_NAMESERVERS : $requested;
+    $provider = normalizedNameservers($target) === normalizedNameservers(APPWRITE_NAMESERVERS) ? 'Appwrite' : '';
+
+    $updated = domains(static function (array $domains) use ($domain, $target, $provider): array {
+        $id = $domain['$id'];
+        $domains[$id]['registry'] = preHs1475550()
+            ? normalizedNameservers([...$domains[$id]['registry'], ...$target])
+            : normalizedNameservers($target);
+        // Decided from what was *asked for*, before and after the fix alike:
+        // the answer to the update never showed what the registry kept.
+        $domains[$id]['nameservers'] = $provider;
+
+        return $domains;
+    })[$domain['$id']];
+
+    respond(200, domainDocument($updated));
+}
+
+/**
+ * `Domains::verifyNameservers()`: look the live NS records up and record
+ * whether they are Appwrite's set — all of it and nothing else. The stub takes
+ * the registry's set to have propagated already.
+ */
+if ($method === 'PATCH' && matchesPattern('/v1/domains/*/nameservers/verification', $path)) {
+    $domain = requestedDomain($path);
+
+    $updated = domains(static function (array $domains) use ($domain): array {
+        $id = $domain['$id'];
+        $live = normalizedNameservers((array) $domains[$id]['registry']);
+        $domains[$id]['nameservers'] = $live === normalizedNameservers(APPWRITE_NAMESERVERS) ? 'Appwrite' : '';
+
+        return $domains;
+    })[$domain['$id']];
+
+    respond(200, domainDocument($updated));
+}
 
 /**
  * @var array<int, array{0: string, 1: string, 2: int, 3: array<string, mixed>|null}>

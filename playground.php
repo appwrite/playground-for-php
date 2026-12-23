@@ -13,6 +13,7 @@ use Appwrite\Permission;
 use Appwrite\Query;
 use Appwrite\Role;
 use Appwrite\Services\Account;
+use Appwrite\Services\Domains;
 use Appwrite\Services\Functions;
 use Appwrite\Services\Storage;
 use Appwrite\Services\TablesDB;
@@ -35,6 +36,7 @@ $storage = new Storage($client);
 $functions = new Functions($client);
 $users = new Users($client);
 $account = new Account($client);
+$domains = new Domains($client);
 
 /**
  * Covered API methods
@@ -54,6 +56,7 @@ $account = new Account($client);
  * - createRecovery
  * - createSessionFromToken
  * - createIdTokenSession, and the account it claims
+ * - updateNameservers, then verifyNameservers
  */
 
 /**
@@ -726,6 +729,92 @@ function claimAccountWithProviderEmail(): array
 }
 
 /**
+ * The domain the nameserver switch below works on: one registered (or
+ * transferred in) through Appwrite, so its registrar is ours to change.
+ * Replace it with one of your organization's domains.
+ */
+const DOMAIN_ID = 'playground-domain';
+
+/**
+ * Point a domain at Appwrite's nameservers, then check that it took.
+ *
+ * `domains->updateNameservers()` without a list hands the registrar Appwrite's
+ * nameservers; `domains->verifyNameservers()` then looks up the domain's live
+ * NS records and sets `nameservers` to `Appwrite` only when they are exactly
+ * Appwrite's set — all of it, and nothing else.
+ *
+ * Until appwrite/appwrite#17545 (HS-1475550) the OpenSRS registrar sent that
+ * update as `op_type=add_remove` with only `add_ns`, which *adds* to the
+ * registry's set: a domain transferred in kept its previous registrar's
+ * nameservers beside Appwrite's. The update still answered `Appwrite`, because
+ * that is decided from what was asked for, but verification found a mixed set
+ * and kept answering an empty `nameservers` however long the caller waited.
+ * Now the registrar is told to `assign`, which replaces the set, so the two
+ * answers agree once the change has propagated.
+ *
+ * What that means for code like this one:
+ *
+ * - read the update's `nameservers` as "requested", and the verification's as
+ *   "live". The second can legitimately lag the first while the registry's
+ *   change propagates (up to a TTL, usually under 48 hours), so poll it rather
+ *   than failing on the first empty answer;
+ * - a domain that was stuck that way before the fix only needs the update sent
+ *   again: it now replaces the leftover nameservers instead of adding to them;
+ * - naming your own nameservers replaces Appwrite's just as completely, so a
+ *   later switch back has to name none (or Appwrite's) again;
+ * - a domain registered elsewhere has no registrar of ours to update: that is
+ *   `400 general_bad_request`, and its nameservers are changed at its own
+ *   registrar.
+ *
+ * Domains belong to an organization rather than a project, so the API key needs
+ * the `domains.write` scope.
+ *
+ * @see https://appwrite.io/docs/references/cloud/server-php/domains#updateNameservers
+ * @throws Exception
+ */
+function switchDomainToAppwriteNameservers(): array
+{
+    global $domains;
+
+    try {
+        $requested = $domains->updateNameservers(domainId: DOMAIN_ID);
+    } catch (AppwriteException $e) {
+        if (!\in_array($e->getCode(), [400, 404], true)) {
+            throw $e;
+        }
+
+        // 404: no such domain in this organization.
+        // 400: registered elsewhere, or a transfer is still pending, or there
+        //      are no DNS records yet — nothing was sent to a registrar.
+        return [
+            'call' => 'api.switchDomainToAppwriteNameservers',
+            'response' => [
+                'switched' => false,
+                'code' => $e->getCode(),
+                'type' => $e->getType(),
+                'message' => $e->getMessage(),
+            ],
+        ];
+    }
+
+    $live = $domains->verifyNameservers(domainId: DOMAIN_ID);
+
+    return [
+        'call' => 'api.switchDomainToAppwriteNameservers',
+        'response' => [
+            'switched' => true,
+            'domain' => $requested->domain,
+            // What the update asked the registrar for.
+            'requestedOnAppwrite' => \strcasecmp($requested->nameservers, 'appwrite') === 0,
+            // What the live NS records say. Before HS-1475550 this stayed
+            // `false` for a transferred domain, the previous registrar's
+            // nameservers still listed beside Appwrite's.
+            'liveOnAppwrite' => \strcasecmp($live->nameservers, 'appwrite') === 0,
+        ],
+    ];
+}
+
+/**
  * Create a function
  *
  * @see https://appwrite.io/docs/references/cloud/server-php/functions#create
@@ -891,6 +980,7 @@ $methods = [
     'createRecovery',
     'createSessionFromToken',
     'claimAccountWithProviderEmail',
+    'switchDomainToAppwriteNameservers',
     'createFunction',
     'createDeployment',
     'createSyncExecution',
