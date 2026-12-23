@@ -41,6 +41,7 @@ $expectedCalls = [
     'api.createRecovery',
     'api.createSessionFromToken',
     'api.claimAccountWithProviderEmail',
+    'api.switchDomainToAppwriteNameservers',
     'api.createFunction',
     'api.createDeployment',
     'api.createExecution', // sync
@@ -82,6 +83,9 @@ $expectedRequests = [
     ['POST', '/v1/account/sessions/id-token'],
     ['GET', '/v1/users/registrant'],
     ['GET', '/v1/users/registrant/sessions'],
+    // Switching the domain to Appwrite's nameservers, then verifying it took.
+    ['PATCH', '/v1/domains/playground-domain/nameservers'],
+    ['PATCH', '/v1/domains/playground-domain/nameservers/verification'],
     ['POST', '/v1/functions'],
     ['POST', '/v1/functions/playground-function/deployments'],
     ['POST', '/v1/functions/playground-function/executions'],
@@ -148,6 +152,16 @@ try {
 
     if (!\str_contains($output, '[emailVerification] => 1')) {
         $failures[] = 'The playground read the claimed account as still unverified';
+    }
+
+    /**
+     * The stub's domain was transferred in with its previous registrar's
+     * nameservers still listed, so switching it to Appwrite's only verifies
+     * if the update replaced that set — the client-visible half of
+     * appwrite/appwrite#17545 (HS-1475550). See `tests/domain-nameservers.php`.
+     */
+    if (!\str_contains($output, '[liveOnAppwrite] => 1')) {
+        $failures[] = "The playground's domain did not verify on Appwrite's nameservers after the switch";
     }
 
     $remaining = $expectedCalls;
