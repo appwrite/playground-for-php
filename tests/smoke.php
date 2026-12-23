@@ -33,6 +33,7 @@ $expectedCalls = [
     'api.createBucket',
     'api.createFile',
     'api.listFiles',
+    'api.getFileDownload',
     'api.deleteFile',
     'api.deleteBucket',
     'api.createUser',
@@ -65,6 +66,10 @@ $expectedRequests = [
     ['POST', '/v1/storage/buckets'],
     ['POST', '/v1/storage/buckets/playground-bucket/files'],
     ['GET', '/v1/storage/buckets/playground-bucket/files'],
+    // Storing a JSON file and reading its bytes back, then removing it.
+    ['POST', '/v1/storage/buckets/playground-bucket/files'],
+    ['GET', '/v1/storage/buckets/playground-bucket/files/playground-file/download'],
+    ['DELETE', '/v1/storage/buckets/playground-bucket/files/playground-file'],
     ['DELETE', '/v1/storage/buckets/playground-bucket/files/playground-file'],
     ['DELETE', '/v1/storage/buckets/playground-bucket'],
     ['POST', '/v1/users'],
@@ -148,6 +153,16 @@ try {
 
     if (!\str_contains($output, '[emailVerification] => 1')) {
         $failures[] = 'The playground read the claimed account as still unverified';
+    }
+
+    /**
+     * The stub serves a stored file with its own MIME type, so the playground's
+     * JSON file arrives as `application/json` — the answer the SDK decodes and
+     * appwrite/appwrite#16888 stopped the server's migration client decoding.
+     * See `tests/json-file-download.php` for the contract itself.
+     */
+    if (!\str_contains($output, '[unchanged] => 1')) {
+        $failures[] = 'The playground did not read its JSON file back byte for byte';
     }
 
     $remaining = $expectedCalls;

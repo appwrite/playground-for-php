@@ -46,6 +46,7 @@ $account = new Account($client);
  * - addRow
  * - uploadFile
  * - listFiles
+ * - getFileDownload of a JSON file, as bytes
  * - deleteFile
  * - createUser
  * - listUser
@@ -297,6 +298,49 @@ function listFiles(): array
     return [
         'call' => 'api.listFiles',
         'response' => $response,
+    ];
+}
+
+/**
+ * Store a JSON file and read its bytes back.
+ *
+ * Storage serves a file with the MIME type it was stored with, so a `.json`
+ * file is downloaded as `application/json` — and the SDK decodes every
+ * `application/json` answer. `storage->getFileDownload()` on this file would
+ * therefore throw a `TypeError` (it returns `string`, the decode hands it an
+ * array) instead of returning the file.
+ * [appwrite/appwrite#16888](https://github.com/appwrite/appwrite/pull/16888)
+ * fixed exactly that in the server's migration client, where it failed every
+ * project migration holding a JSON file; it is not fixed in the SDK, so read
+ * file bytes with `downloadFileBytes()` (see `global.inc.php`), which sends
+ * the same request and leaves the body alone.
+ *
+ * @see https://appwrite.io/docs/references/cloud/server-php/storage#getFileDownload
+ * @throws Exception
+ */
+function downloadJsonFile(): array
+{
+    global $client, $storage, $bucketId;
+
+    $bytes = (string) \file_get_contents(__DIR__ . '/test.json');
+
+    $file = $storage->createFile(
+        $bucketId,
+        fileId: ID::unique(),
+        file: InputFile::withPath(__DIR__ . '/test.json', 'application/json'),
+    );
+
+    $downloaded = downloadFileBytes($client, ENDPOINT, $bucketId, $file->id);
+
+    $storage->deleteFile($bucketId, $file->id);
+
+    return [
+        'call' => 'api.getFileDownload',
+        'response' => [
+            'mimeType' => $file->mimeType,
+            'bytes' => \strlen($downloaded),
+            'unchanged' => $downloaded === $bytes,
+        ],
     ];
 }
 
@@ -883,6 +927,7 @@ $methods = [
     'createBucket',
     'createFile',
     'listFiles',
+    'downloadJsonFile',
     'deleteFile',
     'deleteBucket',
     'createUser',
