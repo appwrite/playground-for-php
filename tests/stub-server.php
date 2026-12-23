@@ -32,6 +32,11 @@
  * the claim is in flight, and `STUB_OAUTH_CLAIM_PRE_15282` replays the
  * unlocked claim the fix replaced, under which both races leave the registrant
  * a way in. See `tests/account-claim.php`.
+ *
+ * Uploaded files are kept in the same file and served back with the MIME type
+ * they were uploaded as, so a JSON file downloads as `application/json` — the
+ * answer appwrite/appwrite#16888 stopped the server's migration client
+ * decoding. See `tests/json-file-download.php`.
  */
 
 declare(strict_types=1);
@@ -937,6 +942,79 @@ if ($method === 'GET' && matchesPattern('/v1/users/*', $path)) {
     respond(200, accountDocument($account));
 }
 
+/**
+ * `POST /v1/storage/buckets/{bucketId}/files`: keep what was uploaded, with the
+ * MIME type it was uploaded as, so a download can serve it back the way Storage
+ * does. Every upload gets the fixed id `playground-file`, so a bucket holds the
+ * file uploaded last.
+ */
+if ($method === 'POST' && matchesPattern('/v1/storage/buckets/*/files', $path)) {
+    $bucketId = \explode('/', $path)[4];
+    $upload = $_FILES['file'] ?? null;
+
+    if (!\is_array($upload) || ($upload['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+        respond(400, ['message' => 'No file sent', 'type' => 'storage_file_empty', 'code' => 400]);
+    }
+
+    $bytes = (string) \file_get_contents($upload['tmp_name']);
+    $file = [
+        '$id' => 'playground-file',
+        'bucketId' => $bucketId,
+        'name' => (string) $upload['name'],
+        'mimeType' => (string) ($upload['type'] ?: 'application/octet-stream'),
+        'sizeOriginal' => \strlen($bytes),
+        'chunksTotal' => 1,
+        'chunksUploaded' => 1,
+    ];
+
+    state(static function (array $stored) use ($bucketId, $file, $bytes): array {
+        $stored['files']["{$bucketId}/{$file['$id']}"] = $file + ['bytes' => \base64_encode($bytes)];
+
+        return $stored;
+    });
+
+    respond(201, $file);
+}
+
+/**
+ * `GET /v1/storage/buckets/{bucketId}/files/{fileId}/download` (and `/view`):
+ * the file's bytes, served with the file's own MIME type, which is what makes a
+ * JSON file arrive as `application/json`. That is the answer
+ * appwrite/appwrite#16888 taught the server's migration client to read as bytes
+ * rather than decode. See `tests/json-file-download.php`.
+ */
+if ($method === 'GET' && (matchesPattern('/v1/storage/buckets/*/files/*/download', $path)
+    || matchesPattern('/v1/storage/buckets/*/files/*/view', $path))) {
+    [, , , , $bucketId, , $fileId] = \explode('/', $path);
+    $file = state(static fn (array $stored): array => $stored)['files']["{$bucketId}/{$fileId}"] ?? null;
+
+    if ($file === null) {
+        respond(404, [
+            'message' => 'The requested file could not be found.',
+            'type' => 'storage_file_not_found',
+            'code' => 404,
+        ]);
+    }
+
+    \http_response_code(200);
+    \header('Content-Type: ' . $file['mimeType']);
+    \header('Content-Disposition: attachment; filename="' . \addslashes($file['name']) . '"');
+    echo \base64_decode($file['bytes']);
+    exit;
+}
+
+if ($method === 'DELETE' && matchesPattern('/v1/storage/buckets/*/files/*', $path)) {
+    [, , , , $bucketId, , $fileId] = \explode('/', $path);
+
+    state(static function (array $stored) use ($bucketId, $fileId): array {
+        unset($stored['files']["{$bucketId}/{$fileId}"]);
+
+        return $stored;
+    });
+
+    respond(204);
+}
+
 
 /**
  * @var array<int, array{0: string, 1: string, 2: int, 3: array<string, mixed>|null}>
@@ -955,8 +1033,6 @@ $routes = [
     ['POST', '/v1/storage/buckets', 201, ['$id' => 'playground-bucket', 'name' => 'test bucket']],
     ['DELETE', '/v1/storage/buckets/*', 204, null],
     ['GET', '/v1/storage/buckets/*/files', 200, ['total' => 1, 'files' => [['$id' => 'playground-file', 'name' => 'test.txt']]]],
-    ['POST', '/v1/storage/buckets/*/files', 201, ['$id' => 'playground-file', 'name' => 'test.txt']],
-    ['DELETE', '/v1/storage/buckets/*/files/*', 204, null],
 
     ['POST', '/v1/users', 201, ['$id' => 'playground-user', 'email' => 'email@example.com', 'prefs' => []]],
     ['POST', '/v1/users/*/tokens', 201, ['$id' => 'playground-token', 'userId' => 'playground-user', 'secret' => VALID_SECRET]],

@@ -30,6 +30,7 @@ This playground doesn't include any PHP best practices but rather intended to sh
 * Add Row
 * Upload File
 * List Files
+* Download a JSON File as Bytes
 * Create User
 * List User
 * Count Users Past the Reported Total
@@ -129,6 +130,24 @@ For a caller that means:
 `claimAccountWithProviderEmail()` in `playground.php` signs in and reads back
 what the claim left of the account.
 
+### Downloading JSON files
+
+Storage serves a file with the MIME type it was stored with, so a `.json` file
+downloads as `application/json` — and the SDK's `Client::call()` decodes every
+`application/json` answer, a download included. `Storage::getFileDownload()`
+and `getFileView()` are declared to return `string`, so a JSON object, array,
+number, boolean or `null` file makes them throw a `TypeError`, and a JSON string
+file comes back unquoted, i.e. different from what was stored, with no error.
+[appwrite/appwrite#16888](https://github.com/appwrite/appwrite/pull/16888) fixed
+the same decode in the server's migration client, where it failed every project
+migration holding a JSON file; the SDK has no switch to turn it off.
+
+`downloadFileBytes()` in `global.inc.php` sends the same request with the
+client's project, key and SDK headers and returns the body untouched; errors
+still raise `AppwriteException` with the server's code and type.
+`downloadJsonFile()` in `playground.php` stores `test.json` and reads it back
+with it.
+
 ## Tests
 
 `composer test` runs the playground end to end against a stub Appwrite
@@ -145,7 +164,10 @@ unverified account with a proven provider email against a stub that lets a
 second claim and a concurrent sign-in commit mid-claim, checking that the claim
 takes away every other way into the account, that `emailVerification` comes back
 from the claim itself, and that a claim arriving behind another one revokes
-nothing (`tests/account-claim.php`). No Appwrite instance and no network access
+nothing (`tests/account-claim.php`). Last, it stores JSON files of every
+shape with `application/json` and checks that `downloadFileBytes()` reads each
+one back byte for byte, while the SDK's own download still decodes them
+(`tests/json-file-download.php`). No Appwrite instance and no network access
 are needed.
 
 ## Contributing

@@ -10,6 +10,7 @@ COPY --from=composer /app/vendor /app/vendor
 COPY global.inc.php /app/global.inc.php
 COPY playground.php /app/playground.php
 COPY test.txt /app/test.txt
+COPY test.json /app/test.json
 COPY resources /app/resources
 
 WORKDIR /app
